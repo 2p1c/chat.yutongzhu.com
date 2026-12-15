@@ -73,7 +73,8 @@ def request_code(body: EmailIn):
         send_otp_email(email, code)
     except Exception as exc:
         get_redis().delete(f"otp_rate:{email}")
-        raise HTTPException(status_code=502, detail=f"failed to send email: {exc}") from exc
+        print(f"failed to send verification email: {exc}", flush=True)
+        raise HTTPException(status_code=502, detail="failed to send verification email") from exc
     return {"ok": True}
 
 

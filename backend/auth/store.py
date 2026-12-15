@@ -4,8 +4,10 @@ Keys (separate from the chat cache window):
     otp:{email}       -> {code, attempts}   TTL 10 minutes
     otp_rate:{email}  -> 1                  TTL 60 seconds (send throttle)
     sess:{token}      -> {user_id, email}   TTL 30 days
+    rl:{...}          -> integer counter    TTL = rate-limit window
 """
 import json
+import logging
 import secrets
 import uuid
 
@@ -19,6 +21,56 @@ OTP_MAX_ATTEMPTS = 5
 SESSION_TTL_SECONDS = 30 * 24 * 60 * 60
 COOKIE_NAME = "chat_session"
 GUEST_ID_PREFIX = "guest:"
+
+logger = logging.getLogger(__name__)
+
+_VERIFY_OTP_LUA = """
+local key = KEYS[1]
+local expected = ARGV[1]
+local max_attempts = tonumber(ARGV[2])
+local default_ttl = tonumber(ARGV[3])
+local raw = redis.call('GET', key)
+if not raw then
+  return 0
+end
+local ok, data = pcall(cjson.decode, raw)
+if not ok or type(data) ~= 'table' then
+  redis.call('DEL', key)
+  return 0
+end
+local attempts = tonumber(data['attempts'] or 0) or 0
+if attempts >= max_attempts then
+  redis.call('DEL', key)
+  return 0
+end
+if tostring(data['code'] or '') == expected then
+  redis.call('DEL', key)
+  return 1
+end
+attempts = attempts + 1
+if attempts >= max_attempts then
+  redis.call('DEL', key)
+  return 0
+end
+data['attempts'] = attempts
+local ttl = redis.call('TTL', key)
+if ttl <= 0 then
+  ttl = default_ttl
+end
+redis.call('SET', key, cjson.encode(data), 'EX', ttl)
+return 0
+"""
+
+_RATE_LIMIT_LUA = """
+local current = redis.call('INCR', KEYS[1])
+if current == 1 then
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
+end
+if current <= tonumber(ARGV[1]) then
+  return 1
+end
+return 0
+"""
 
 _redis = None
 
@@ -59,27 +111,35 @@ def store_otp(email: str, code: str) -> None:
 
 
 def verify_otp(email: str, code: str) -> bool:
-    r = get_redis()
-    key = f"otp:{email}"
-    raw = r.get(key)
-    if not raw:
-        return False
+    """Atomically verify an OTP: match deletes the key; mismatch bumps attempts."""
+    allowed = get_redis().eval(
+        _VERIFY_OTP_LUA,
+        1,
+        f"otp:{email}",
+        str(code).strip(),
+        OTP_MAX_ATTEMPTS,
+        OTP_TTL_SECONDS,
+    )
+    return int(allowed) == 1
+
+
+def check_rate_limit(key: str, limit: int, window_seconds: int) -> bool:
+    """Fixed-window counter. True if `key` is still within `limit` for this window.
+
+    Redis outages fail open (allow the request) after logging, so chat stays up.
+    """
     try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        r.delete(key)
-        return False
-    attempts = int(data.get("attempts") or 0)
-    if attempts >= OTP_MAX_ATTEMPTS:
-        r.delete(key)
-        return False
-    if str(data.get("code") or "") != str(code).strip():
-        data["attempts"] = attempts + 1
-        ttl = r.ttl(key)
-        r.setex(key, ttl if ttl and ttl > 0 else OTP_TTL_SECONDS, json.dumps(data))
-        return False
-    r.delete(key)
-    return True
+        allowed = get_redis().eval(
+            _RATE_LIMIT_LUA,
+            1,
+            key,
+            int(limit),
+            int(window_seconds),
+        )
+        return int(allowed) == 1
+    except Exception as exc:
+        logger.warning("rate limit check failed for %s: %s", key, exc)
+        return True
 
 
 def is_guest_user_id(user_id: str) -> bool:

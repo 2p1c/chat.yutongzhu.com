@@ -9,6 +9,7 @@ stream SSE: the Agent runtime may take seconds; the browser renders tokens as
 they arrive. A HITL pause is `event: interrupt` with no trailing [DONE].
 """
 import json
+import os
 from typing import Literal
 from uuid import UUID
 
@@ -18,6 +19,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import iterate_in_threadpool
 
 from auth.deps import get_current_user
+from auth.store import check_rate_limit, is_guest_user_id
 from storage.service import StorageService
 
 router = APIRouter(prefix="/api")
@@ -52,6 +54,44 @@ def _require_uuid(value: str, name: str = "session_id") -> str:
 
 def _user_id(user: dict) -> str:
     return user["user_id"]
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _client_ip(request: Request) -> str:
+    real_ip = (request.headers.get("x-real-ip") or "").strip()
+    if real_ip:
+        return real_ip.split(",")[0].strip()
+    forwarded = (request.headers.get("x-forwarded-for") or "").strip()
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+def _enforce_chat_rate_limit(request: Request, user: dict) -> None:
+    """Limit streaming chat endpoints by user, and guests also by client IP."""
+    uid = _user_id(user)
+    guest = is_guest_user_id(uid)
+    user_limit = _env_int(
+        "RATE_LIMIT_GUEST_PER_MIN" if guest else "RATE_LIMIT_USER_PER_MIN",
+        10 if guest else 30,
+    )
+    if not check_rate_limit(f"rl:chat:user:{uid}", user_limit, 60):
+        raise HTTPException(status_code=429, detail="rate limit exceeded, please slow down")
+    if guest:
+        ip_limit = _env_int("RATE_LIMIT_GUEST_IP_PER_MIN", 20)
+        if not check_rate_limit(f"rl:chat:ip:{_client_ip(request)}", ip_limit, 60):
+            raise HTTPException(status_code=429, detail="rate limit exceeded, please slow down")
 
 
 _SSE_HEADERS = {
@@ -172,6 +212,7 @@ def post_message(
     uid = _user_id(user)
     if not storage.session_owned_by(session_id, uid):
         raise HTTPException(status_code=404, detail="session not found")
+    _enforce_chat_rate_limit(request, user)
 
     return _stream(
         request,
@@ -197,6 +238,7 @@ def post_resume(
     uid = _user_id(user)
     if not storage.session_owned_by(session_id, uid):
         raise HTTPException(status_code=404, detail="session not found")
+    _enforce_chat_rate_limit(request, user)
 
     results = [item.model_dump() for item in body.results]
     return _stream(
@@ -229,6 +271,7 @@ def edit_message(
     uid = _user_id(user)
     if not storage.session_owned_by(session_id, uid):
         raise HTTPException(status_code=404, detail="session not found")
+    _enforce_chat_rate_limit(request, user)
     lock_token = storage.try_begin_generation(session_id)
     if lock_token is None:
         raise HTTPException(status_code=409, detail="session is generating")
