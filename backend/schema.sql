@@ -46,6 +46,31 @@ CREATE INDEX IF NOT EXISTS memory_vectors_embedding_idx
     USING ivfflat (embedding vector_cosine_ops)
     WITH (lists = 100);
 
+-- Sidebar title, derived from the first non-empty user message.
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS title TEXT;
+
+-- Backfill titles for existing sessions that already have user messages.
+UPDATE sessions
+SET title = left(btrim(sub.content), 120)
+FROM (
+    SELECT s.id,
+           (
+               SELECT m->>'content'
+               FROM jsonb_array_elements(s.messages) AS m
+               WHERE m->>'role' = 'user'
+                 AND NULLIF(btrim(m->>'content'), '') IS NOT NULL
+               LIMIT 1
+           ) AS content
+    FROM sessions s
+    WHERE s.title IS NULL
+      AND jsonb_array_length(s.messages) > 0
+) AS sub
+WHERE sessions.id = sub.id
+  AND sub.content IS NOT NULL;
+
 -- Index for "list this user's sessions, newest first" (GET /api/users/{id}/sessions)
 CREATE INDEX IF NOT EXISTS sessions_user_id_updated_at_idx
     ON sessions (user_id, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS sessions_user_id_created_at_idx
+    ON sessions (user_id, created_at DESC);

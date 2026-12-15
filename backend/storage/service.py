@@ -78,12 +78,12 @@ class StorageService:
 
     def get_full_session(self, session_id: str, user_id: str) -> dict:
         """Session view for the GET API. Unknown ids look empty; others' sessions 404."""
-        owner = self.persistence.get_user_id(session_id)
-        if owner is not None and owner != user_id:
+        record = self.persistence.get_session_record(session_id)
+        if record is not None and record["user_id"] != user_id:
             return None
-        history = self.persistence.get_history(session_id) if owner is not None else None
+        history = record["messages"] if record is not None else None
         messages = self._ensure_message_ids(session_id, history) if history is not None else []
-        usage = self.persistence.get_token_usage(session_id) if owner is not None else dict(EMPTY_USAGE)
+        usage = record["token_usage"] if record is not None else dict(EMPTY_USAGE)
         return {
             "session_id": session_id,
             "user_id": user_id,

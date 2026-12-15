@@ -7,6 +7,7 @@ import json
 from typing import Iterator
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from storage.config import AGENT_URL
 
@@ -95,10 +96,14 @@ class AgentRuntime:
 
     def __init__(self, url: str = AGENT_URL):
         self.url = url.rstrip("/")
+        self._http = requests.Session()
+        adapter = HTTPAdapter(pool_connections=32, pool_maxsize=64)
+        self._http.mount("http://", adapter)
+        self._http.mount("https://", adapter)
 
     def complete(self, *, session_id: str, user_id: str, messages: list) -> dict:
         """One-shot: POST /complete. Returns {role, content}. Raises on 5xx."""
-        r = requests.post(
+        r = self._http.post(
             f"{self.url}/complete",
             json={"session_id": session_id, "user_id": user_id, "messages": messages},
             timeout=REQUEST_TIMEOUT_SECONDS,
@@ -108,7 +113,7 @@ class AgentRuntime:
 
     def compact(self, *, session_id: str, user_id: str, messages: list) -> dict:
         """One-shot: POST /compact. Returns {compacted, skipped, notice, usage}."""
-        r = requests.post(
+        r = self._http.post(
             f"{self.url}/compact",
             json={"session_id": session_id, "user_id": user_id, "messages": messages},
             timeout=COMPACT_TIMEOUT_SECONDS,
@@ -128,7 +133,7 @@ class AgentRuntime:
         Stops early on Agent 5xx (the exception propagates to the caller).
         Older Agent images that never send `event: loop` still work.
         """
-        with requests.post(
+        with self._http.post(
             f"{self.url}/complete/stream",
             json={"session_id": session_id, "user_id": user_id, "messages": messages},
             timeout=REQUEST_TIMEOUT_SECONDS,
@@ -139,7 +144,7 @@ class AgentRuntime:
 
     def resume_stream(self, run_id: str, results: list) -> Iterator[dict]:
         """Streaming: POST /resume/stream. Same event shapes as stream()."""
-        with requests.post(
+        with self._http.post(
             f"{self.url}/resume/stream",
             json={"run_id": run_id, "results": results},
             timeout=REQUEST_TIMEOUT_SECONDS,

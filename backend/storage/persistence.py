@@ -16,6 +16,21 @@ EMPTY_USAGE = {
     "last_prompt_tokens": 0,
 }
 
+TITLE_MAX_LEN = 120
+
+
+def _extract_title(messages: list) -> str | None:
+    """First non-empty user-role content, stripped and truncated to 120 chars."""
+    if not isinstance(messages, list):
+        return None
+    for m in messages:
+        if not isinstance(m, dict) or m.get("role") != "user":
+            continue
+        title = (m.get("content") or "").strip()
+        if title:
+            return title[:TITLE_MAX_LEN]
+    return None
+
 
 def normalize_usage(raw) -> dict:
     """Coerce Agent/DB usage objects into non-negative ints."""
@@ -52,17 +67,19 @@ class PersistenceLayer:
         """INSERT when the session is new, UPDATE when it already exists (upsert on PK)."""
         now = datetime.now(timezone.utc)
         payload = json.dumps(messages, ensure_ascii=False)
+        title = _extract_title(messages)
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    INSERT INTO sessions (id, user_id, messages, created_at, updated_at)
-                    VALUES (%s, %s, %s::jsonb, %s, %s)
+                    INSERT INTO sessions (id, user_id, messages, title, created_at, updated_at)
+                    VALUES (%s, %s, %s::jsonb, %s, %s, %s)
                     ON CONFLICT (id) DO UPDATE
                         SET messages   = EXCLUDED.messages,
+                            title      = EXCLUDED.title,
                             updated_at = EXCLUDED.updated_at
                     """,
-                    (session_id, user_id, payload, now, now),
+                    (session_id, user_id, payload, title, now, now),
                 )
 
     def get_history(self, session_id: str):
@@ -181,41 +198,54 @@ class PersistenceLayer:
                 row = cur.fetchone()
         return row["user_id"] if row else None
 
+    def get_session_record(self, session_id: str) -> dict | None:
+        """Return user_id, messages, and token usage in one round-trip, or None."""
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT user_id, messages, token_usage FROM sessions WHERE id = %s",
+                    (session_id,),
+                )
+                row = cur.fetchone()
+        if not row:
+            return None
+        return {
+            "user_id": row["user_id"],
+            "messages": row["messages"],
+            "token_usage": normalize_usage(row["token_usage"]),
+        }
+
     def list_sessions(self, user_id: str) -> list:
         """Return one row per session for a user, newest first.
 
-        Each row carries a `title` derived from the first user-role message (or
-        None for an empty session), plus message_count. Uses the
-        sessions_user_id_updated_at_idx index for the ORDER BY.
+        Each row carries a `title` stored on the session (first user-role
+        message, or None for an empty session), plus message_count. Uses the
+        sessions_user_id_created_at_idx index for the ORDER BY.
         """
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT id, created_at, updated_at, messages,
+                    SELECT id, title, created_at, updated_at,
                            jsonb_array_length(messages) AS message_count
                     FROM sessions
                     WHERE user_id = %s
                     ORDER BY created_at DESC
+                    LIMIT 100
                     """,
                     (user_id,),
                 )
                 rows = cur.fetchall()
-        out = []
-        for row in rows:
-            title = None
-            for m in row["messages"] or []:
-                if isinstance(m, dict) and m.get("role") == "user":
-                    title = (m.get("content") or "").strip() or None
-                    break
-            out.append({
+        return [
+            {
                 "session_id": str(row["id"]),
-                "title": title,
+                "title": row["title"],
                 "created_at": row["created_at"],
                 "updated_at": row["updated_at"],
                 "message_count": row["message_count"],
-            })
-        return out
+            }
+            for row in rows
+        ]
 
     def count_sessions(self, user_id: str) -> int:
         with self._connect() as conn:
