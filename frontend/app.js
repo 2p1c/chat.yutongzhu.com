@@ -234,6 +234,13 @@
   };
 
   var vanta = null;
+  var vantaScriptsPromise = null;
+
+  // Respect the system "reduce motion" preference: no animation, plain background.
+  var prefersReducedMotion = window.matchMedia &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var isCoarsePointer = window.matchMedia &&
+    window.matchMedia('(pointer: coarse)').matches;
 
   function currentTheme() {
     // Only light/dark are valid theme keys; anything else (e.g. a stale
@@ -247,7 +254,15 @@
   }
 
   function applyVantaFallback(el) {
+    if (!el) el = document.getElementById('vanta-bg');
+    if (!el) return;
     el.style.backgroundColor = vantaHex(THEMES[currentTheme()].baseColor);
+  }
+
+  function destroyVanta() {
+    if (!vanta) return;
+    try { vanta.destroy(); } catch (e) {}
+    vanta = null;
   }
 
   // Builds the fog effect for the active theme. Destroying + rebuilding on theme
@@ -259,8 +274,9 @@
       var el = document.getElementById('vanta-bg');
       if (!el) return;
       applyVantaFallback(el);
+      if (prefersReducedMotion || document.hidden) return;
       if (!window.VANTA || !window.VANTA.FOG) return;
-      if (vanta) { vanta.destroy(); vanta = null; }
+      destroyVanta();
       var palette = THEMES[currentTheme()];
       vanta = window.VANTA.FOG({
         el: el,
@@ -283,22 +299,72 @@
     }
   }
 
-  function bootVanta() {
-    if (prefersReducedMotion) return;
-    initVanta();
+  function loadScript(src) {
+    return new Promise(function (resolve, reject) {
+      var s = document.createElement('script');
+      s.src = src;
+      s.async = true;
+      s.onload = function () { resolve(); };
+      s.onerror = function () { reject(new Error('failed to load ' + src)); };
+      document.body.appendChild(s);
+    });
   }
 
-  // Respect the system "reduce motion" preference: no animation, plain background.
-  var prefersReducedMotion = window.matchMedia &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  var isCoarsePointer = window.matchMedia &&
-    window.matchMedia('(pointer: coarse)').matches;
+  function loadVantaScripts() {
+    if (prefersReducedMotion) {
+      applyVantaFallback();
+      return Promise.resolve();
+    }
+    if (window.VANTA && window.VANTA.FOG) {
+      initVanta();
+      return Promise.resolve();
+    }
+    if (vantaScriptsPromise) return vantaScriptsPromise;
+    vantaScriptsPromise = loadScript('https://cdnjs.cloudflare.com/ajax/libs/three.js/r134/three.min.js')
+      .then(function () {
+        return loadScript('https://cdn.jsdelivr.net/npm/vanta@0.5.24/dist/vanta.fog.min.js');
+      })
+      .then(function () {
+        initVanta();
+      })
+      .catch(function (err) {
+        vantaScriptsPromise = null;
+        console.warn('[vanta] script load failed (decorative only):', err);
+        applyVantaFallback();
+      });
+    return vantaScriptsPromise;
+  }
 
-  if (!prefersReducedMotion) initVanta();
+  function scheduleVantaLoad() {
+    var run = function () { loadVantaScripts(); };
+    if (window.requestIdleCallback) {
+      requestIdleCallback(run, { timeout: 2500 });
+    } else {
+      setTimeout(run, 1);
+    }
+  }
+
+  function bootVanta() {
+    if (prefersReducedMotion) return;
+    if (window.VANTA && window.VANTA.FOG) initVanta();
+  }
+
+  applyVantaFallback();
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) {
+      destroyVanta();
+      return;
+    }
+    if (prefersReducedMotion) {
+      applyVantaFallback();
+      return;
+    }
+    initVanta();
+  });
 
   // Mobile Safari often finishes layout after first paint; retry without touching desktop.
   if (isCoarsePointer) {
-    window.addEventListener('load', bootVanta);
     window.addEventListener('pageshow', bootVanta);
     var vantaResizeTimer;
     window.addEventListener('resize', function () {
@@ -342,6 +408,7 @@
       try { localStorage.setItem('theme', next); } catch (e) {}
       // Swap the animation to the new theme's palette.
       if (!prefersReducedMotion) initVanta();
+      else applyVantaFallback();
     });
   })();
 
@@ -534,6 +601,14 @@
       wrap.className = 'chat-md';
       try {
         wrap.innerHTML = DOMPurify.sanitize(marked.parse(closed, { gfm: true, breaks: true }));
+        var links = wrap.querySelectorAll('a[href]');
+        for (var li = 0; li < links.length; li++) {
+          var href = links[li].getAttribute('href') || '';
+          if (href.indexOf('http') === 0) {
+            links[li].setAttribute('target', '_blank');
+            links[li].setAttribute('rel', 'noopener noreferrer');
+          }
+        }
       } catch (e) {
         wrap.textContent = closed;
       }
@@ -958,6 +1033,21 @@
         summaryEl.textContent = summaries.join('\n');
         composer.appendChild(summaryEl);
       }
+      if (pending.length) {
+        var codeDetails = document.createElement('details');
+        codeDetails.className = 'composer-code-details';
+        var codeSummary = document.createElement('summary');
+        codeSummary.textContent = '查看即将执行的代码';
+        codeDetails.appendChild(codeSummary);
+        var codePre = document.createElement('pre');
+        var codeEl = document.createElement('code');
+        codeEl.textContent = pending.map(function (item) {
+          return item && item.code ? String(item.code) : '';
+        }).join('\n\n');
+        codePre.appendChild(codeEl);
+        codeDetails.appendChild(codePre);
+        composer.appendChild(codeDetails);
+      }
       var options = [
         { label: '同意', hint: '在当前页执行修改', action: 'approve' },
         { label: '拒绝', hint: '不改页面，把拒绝发给 Agent', action: 'reject' },
@@ -1036,6 +1126,12 @@
     window.addEventListener('chat:session-changed', function (e) {
       var sid = e && e.detail && e.detail.sessionId;
       if (!sid) return;
+      if (sending || streamAbort) {
+        if (streamAbort) streamAbort.abort();
+        streamAbort = null;
+        sending = false;
+        updateSend();
+      }
       sessionId = sid;
       restoreHitlForSession(sid);
     });
@@ -1111,12 +1207,17 @@
       var renderFrame = 0;
       var ac = new AbortController();
       streamAbort = ac;
+      var streamSid = currentSid();
+      function streamIsStale() {
+        return currentSid() !== streamSid;
+      }
 
       // Re-parsing the whole markdown body on every delta is O(n²); coalesce to one render per frame.
       function scheduleRender() {
         if (renderFrame) return;
         renderFrame = requestAnimationFrame(function () {
           renderFrame = 0;
+          if (streamIsStale()) return;
           var stick = isNearBottom();
           renderMessageContent(bubble, assistantText, false);
           if (stick) messages.scrollTop = messages.scrollHeight;
@@ -1141,7 +1242,8 @@
       }
 
       function failAndCleanup(reason) {
-        streamAbort = null;
+        if (streamAbort === ac) streamAbort = null;
+        if (streamIsStale()) return;
         cancelRender();
         bubble.remove();
         console.error('[chat] send failed:', reason);
@@ -1163,6 +1265,7 @@
           return readSSE(
             r.body.getReader(),
             function onMessage(evt) {
+              if (streamIsStale()) return;
               if (evt && typeof evt.delta === 'string') {
                 assistantText += evt.delta;
                 scheduleRender();
@@ -1177,13 +1280,21 @@
               }
             },
             null,
-            appendLoopEvent,
-            function onInterrupt(evt) { interruptEvt = evt; applySessionUsage(evt && evt.usage); },
-            function onCancelled(evt) { applySessionUsage(evt && evt.usage); }
+            function (evt) { if (!streamIsStale()) appendLoopEvent(evt); },
+            function onInterrupt(evt) {
+              if (streamIsStale()) return;
+              interruptEvt = evt;
+              applySessionUsage(evt && evt.usage);
+            },
+            function onCancelled(evt) {
+              if (streamIsStale()) return;
+              applySessionUsage(evt && evt.usage);
+            }
           ).then(function () { return interruptEvt; });
         })
         .then(function (interruptEvt) {
-          streamAbort = null;
+          if (streamAbort === ac) streamAbort = null;
+          if (streamIsStale()) return;
           if (ac.signal.aborted) {
             keepStopped();
             sending = false;
@@ -1209,7 +1320,8 @@
           try { window.dispatchEvent(new CustomEvent('chat:message-sent')); } catch (e) {}
         })
         .catch(function (err) {
-          streamAbort = null;
+          if (streamAbort === ac) streamAbort = null;
+          if (streamIsStale()) return;
           if (err && (err.name === 'AbortError' || err.code === 20)) {
             keepStopped();
             sending = false;
@@ -1312,6 +1424,7 @@
         updateEditOk();
       });
       input.addEventListener('keydown', function (e) {
+        if (e.isComposing || e.keyCode === 229) return;
         if (e.key === 'Escape') {
           e.preventDefault();
           cancelEdit();
@@ -1399,6 +1512,7 @@
         return;
       }
       // Enter sends; Shift+Enter inserts a newline.
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         if (isSlashMenuOpen()) {
@@ -1424,6 +1538,7 @@
         if (e.target.closest && (e.target.closest('.chat-edit') || e.target.closest('.chat-edit-btn'))) return;
         var bubble = e.target.closest && e.target.closest('.chat-message-user');
         if (!bubble || !messages.contains(bubble)) return;
+        if (window.getSelection && window.getSelection().toString()) return;
         startEdit(bubble);
       });
     }
@@ -1585,7 +1700,7 @@
       if (!sessionId) return;
       setCurrentSessionId(sessionId);
       loadSessionIntoView(sessionId);
-      loadSidebar(); // refresh active highlight + counts
+      highlightActive();
     }
 
     function toggleSidebar() {
@@ -1614,7 +1729,10 @@
           return r.json();
         })
         .then(function (data) {
-          if (data && data.session_id) switchTo(data.session_id);
+          if (data && data.session_id) {
+            switchTo(data.session_id);
+            loadSidebar();
+          }
         })
         .catch(function (err) {
           console.error('[sidebar] create session failed:', err);
@@ -1715,6 +1833,16 @@
       if (on && codeInput) codeInput.focus();
     }
 
+    var changeEmailBtn = document.getElementById('auth-change-email');
+    if (changeEmailBtn) {
+      changeEmailBtn.addEventListener('click', function () {
+        setVerifyMode(false);
+        setAuthError('');
+        if (codeInput) codeInput.value = '';
+        if (emailInput) emailInput.focus();
+      });
+    }
+
     function setAuthButtons(loggedIn) {
       if (loginBtn) loginBtn.hidden = loggedIn;
       if (logoutBtn) logoutBtn.hidden = !loggedIn;
@@ -1799,6 +1927,11 @@
     gate.addEventListener('click', function (e) {
       if (e.target === gate) hideOverlay();
     });
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      if (gate.hidden) return;
+      hideOverlay();
+    });
 
     if (logoutBtn) {
       logoutBtn.addEventListener('click', function () {
@@ -1819,4 +1952,7 @@
       })
       .catch(function () { enterGuestMode(); });
   })();
+
+  if (document.readyState === 'complete') scheduleVantaLoad();
+  else window.addEventListener('load', scheduleVantaLoad);
 })();
