@@ -812,7 +812,6 @@
     var messages = document.getElementById('messages');
     var composer = document.getElementById('composer-card');
     var composerWrap = document.querySelector('.chat-composer');
-    var runWhateverBadge = document.getElementById('run-whatever-badge');
     if (!textarea || !sendBtn) return;
     setChatPlaceholder();
 
@@ -910,7 +909,6 @@
       try { sid = localStorage.getItem(SESSION_KEY) || sessionId; }
       catch (e) { sid = sessionId; }
       sessionId = sid;
-      updateRunWhateverBadge();
       apiFetch('/api/sessions/' + sid)
         .then(function (r) {
           if (r.status === 401) return null;
@@ -934,7 +932,6 @@
             applySessionUsage(null);
           }
           restoreHitlForSession(sessionId);
-          updateRunWhateverBadge();
         })
         .catch(function (err) {
           console.error('[chat] failed to restore session:', err);
@@ -950,7 +947,6 @@
     }
 
     function hitlKey(sid) { return 'hitl:' + sid; }
-    function runWhateverKey(sid) { return 'run_whatever:' + sid; }
 
     function loadHitl(sid) {
       try {
@@ -968,33 +964,6 @@
 
     function clearHitl(sid) {
       try { localStorage.removeItem(hitlKey(sid)); } catch (e) {}
-    }
-
-    function isRunWhatever(sid) {
-      try { return localStorage.getItem(runWhateverKey(sid)) === '1'; }
-      catch (e) { return false; }
-    }
-
-    function setRunWhatever(sid, on) {
-      try {
-        if (on) localStorage.setItem(runWhateverKey(sid), '1');
-        else localStorage.removeItem(runWhateverKey(sid));
-      } catch (e) {}
-      if (sid === currentSid()) updateRunWhateverBadge();
-    }
-
-    function updateRunWhateverBadge() {
-      if (!runWhateverBadge) return;
-      var on = isRunWhatever(currentSid());
-      runWhateverBadge.hidden = !on;
-      runWhateverBadge.textContent = on ? '自动执行已开启 · 点击关闭' : '';
-    }
-
-    if (runWhateverBadge) {
-      runWhateverBadge.addEventListener('click', function () {
-        setRunWhatever(currentSid(), false);
-        updateRunWhateverBadge();
-      });
     }
 
     function hideComposerCard() {
@@ -1067,8 +1036,7 @@
 
     var SLASH_COMMANDS = [
       { cmd: '/compact', hint: '压缩旧对话，界面气泡保留' },
-      { cmd: '/rag', hint: '检索知识库，空格后写检索词', insertOnly: true },
-      { cmd: '/run-whatever', hint: '跳过审批，自动执行页面修改' }
+      { cmd: '/rag', hint: '检索知识库，空格后写检索词', insertOnly: true }
     ];
 
     function matchingSlash(text) {
@@ -1185,8 +1153,7 @@
       }
       var options = [
         { label: '同意', hint: '在当前页执行修改', action: 'approve' },
-        { label: '拒绝', hint: '不改页面，把拒绝发给 Agent', action: 'reject' },
-        { label: 'run-whatever', hint: '本次执行，之后也跳过审批', action: 'run-whatever' }
+        { label: '拒绝', hint: '不改页面，把拒绝发给 Agent', action: 'reject' }
       ];
       options.forEach(function (opt) {
         addComposerOption(opt.label, opt.hint, function () {
@@ -1238,15 +1205,10 @@
       saveHitl(sid, payload);
       sending = false;
       updateSend();
-      if (isRunWhatever(sid)) {
-        resumeHitl(sid, payload, 'approve');
-        return;
-      }
       showHitlCard(payload);
     }
 
     function resumeHitl(sid, payload, action) {
-      if (action === 'run-whatever') setRunWhatever(sid, true);
       var results = resultsForPending(payload.pending, action === 'reject');
       removeHitlCards();
       clearHitl(sid);
@@ -1269,7 +1231,6 @@
       }
       sessionId = sid;
       restoreHitlForSession(sid);
-      updateRunWhateverBadge();
     });
 
     // Parse an SSE stream from a ReadableStream reader.
@@ -1614,24 +1575,6 @@
       var sid = currentSid();
       cancelEdit();
 
-      if (text === '/run-whatever') {
-        var next = !isRunWhatever(sid);
-        setRunWhatever(sid, next);
-        addMessage({ role: 'user', content: text });
-        textarea.value = '';
-        textarea.style.height = 'auto';
-        hideComposerCard();
-        addMessage({
-          role: 'assistant',
-          mock: true,
-          content: next
-            ? '已开启 run-whatever：之后改页面将自动执行，不再弹出审批。再输入一次则关闭。'
-            : '已关闭 run-whatever：之后改页面会再次弹出审批。'
-        });
-        updateSend();
-        return;
-      }
-
       sending = true;
       updateSend();
       var oldRetries = messages ? messages.querySelectorAll('.chat-retry-btn') : [];
@@ -1724,7 +1667,6 @@
       });
     }
     updateSend();
-    updateRunWhateverBadge();
   })();
 
   /* ── Dynamic year (this page is static HTML so the server-side ${...} approach doesn't apply) ── */
@@ -2089,7 +2031,6 @@
           });
           try {
             localStorage.removeItem('hitl:' + sid);
-            localStorage.removeItem('run_whatever:' + sid);
           } catch (e) {}
           if (sid === currentSessionId()) {
             if (cachedSessions.length > 0) {

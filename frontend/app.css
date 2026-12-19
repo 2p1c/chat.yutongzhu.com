@@ -701,51 +701,6 @@ h2 {
   color: var(--dimmed-text-color);
 }
 
-.run-whatever-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0 0 8px 10px;
-  padding: 4px 11px;
-  border: 1px solid rgba(180, 118, 42, 0.45);
-  border-radius: 999px;
-  background: rgba(217, 152, 66, 0.14);
-  color: var(--text-color);
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  font-size: 0.76rem;
-  font-weight: 600;
-  line-height: 1.3;
-  cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease;
-}
-
-.run-whatever-badge::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #c97a28;
-  flex-shrink: 0;
-}
-
-[data-theme="dark"] .run-whatever-badge {
-  background: rgba(224, 156, 68, 0.16);
-  border-color: rgba(224, 156, 68, 0.42);
-}
-
-.run-whatever-badge:hover {
-  background: rgba(217, 152, 66, 0.24);
-  border-color: rgba(180, 118, 42, 0.72);
-}
-
-.run-whatever-badge[hidden] {
-  display: none !important;
-}
-
-.chat-composer.composer-open .run-whatever-badge {
-  margin: 10px 10px 2px 14px;
-}
-
 .chat-composer {
   position: relative;
   margin-top: 16px;
