@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Check frontend syntax
+        run: node --check frontend/app.js
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements.txt pytest httpx
+
+      - name: Run backend tests
+        run: PYTHONPATH=backend pytest backend/tests -v
+
+      - name: Validate docker compose configuration
+        run: |
+          OPENAI_API_KEY=dummy MODEL=dummy OPENAI_BASE_URL=http://dummy DEEPSEEK_API_KEY=dummy docker compose config --quiet
