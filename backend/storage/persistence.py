@@ -76,7 +76,7 @@ class PersistenceLayer:
                     VALUES (%s, %s, %s::jsonb, %s, %s, %s)
                     ON CONFLICT (id) DO UPDATE
                         SET messages   = EXCLUDED.messages,
-                            title      = EXCLUDED.title,
+                            title      = COALESCE(sessions.title, EXCLUDED.title),
                             updated_at = EXCLUDED.updated_at
                     """,
                     (session_id, user_id, payload, title, now, now),
@@ -257,10 +257,31 @@ class PersistenceLayer:
                 row = cur.fetchone()
         return int(row["n"]) if row else 0
 
-    def delete_session(self, session_id: str) -> None:
+    def rename_session(self, session_id: str, title: str) -> bool:
+        """Update a session's title. Returns True if a row was updated."""
         with self._connect() as conn:
             with conn.cursor() as cur:
-                cur.execute("DELETE FROM sessions WHERE id = %s", (session_id,))
+                cur.execute(
+                    """
+                    UPDATE sessions
+                    SET title = %s, updated_at = %s
+                    WHERE id = %s
+                    RETURNING id
+                    """,
+                    (title, datetime.now(timezone.utc), session_id),
+                )
+                row = cur.fetchone()
+        return bool(row)
+
+    def delete_session(self, session_id: str) -> bool:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM sessions WHERE id = %s RETURNING id",
+                    (session_id,),
+                )
+                row = cur.fetchone()
+        return bool(row)
 
     def delete_oldest_sessions(self, user_id: str, limit: int) -> list:
         """Delete the oldest sessions for this user. Returns deleted ids."""

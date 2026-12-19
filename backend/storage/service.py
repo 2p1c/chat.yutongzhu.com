@@ -15,7 +15,7 @@ from agent_client import AgentRuntime
 from .cache import CacheLayer
 from .config import CACHE_RECENT_MESSAGES
 from .embeddings import generate_embedding
-from .persistence import EMPTY_USAGE, PersistenceLayer, normalize_usage
+from .persistence import EMPTY_USAGE, PersistenceLayer, TITLE_MAX_LEN, normalize_usage
 from .semantic import SemanticLayer
 
 
@@ -96,6 +96,11 @@ class StorageService:
         owner = self.persistence.get_user_id(session_id)
         return owner is None or owner == user_id
 
+    def session_exists_for_user(self, session_id: str, user_id: str) -> bool:
+        """True only if the session exists and belongs to this user."""
+        owner = self.persistence.get_user_id(session_id)
+        return owner is not None and owner == user_id
+
     def get_or_create_user(self, email: str) -> dict:
         return self.persistence.get_or_create_user(email)
 
@@ -125,6 +130,27 @@ class StorageService:
     def delete_user_sessions(self, user_id: str) -> None:
         deleted = self.persistence.delete_sessions_for_user(user_id)
         self._drop_cached_sessions(deleted)
+
+    def delete_session_for_user(self, session_id: str, user_id: str) -> bool:
+        """Delete a single session if owned by user_id. Returns False if missing or unowned."""
+        owner = self.persistence.get_user_id(session_id)
+        if owner is None or owner != user_id:
+            return False
+        self.persistence.delete_session(session_id)
+        self.cache.delete_session(session_id)
+        return True
+
+    def rename_session_for_user(self, session_id: str, user_id: str, title: str) -> dict | None:
+        """Rename a session owned by user_id. Raises ValueError if blank; returns None if missing/unowned."""
+        clean = (title or "").strip()[:TITLE_MAX_LEN]
+        if not clean:
+            raise ValueError("title cannot be empty")
+        owner = self.persistence.get_user_id(session_id)
+        if owner is None or owner != user_id:
+            return None
+        if self.persistence.rename_session(session_id, clean) is False:
+            return None
+        return {"session_id": session_id, "title": clean}
 
     def create_session(self, user_id: str) -> dict:
         """Pre-create an empty session row so it appears in the sidebar list.

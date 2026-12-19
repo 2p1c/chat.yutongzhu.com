@@ -41,6 +41,10 @@ class ResumeIn(BaseModel):
     results: list[ResumeResultIn]
 
 
+class SessionRenameIn(BaseModel):
+    title: str = Field(..., min_length=1, max_length=120)
+
+
 def _storage(request: Request) -> StorageService:
     return request.app.state.storage
 
@@ -187,6 +191,53 @@ def get_session(session_id: str, request: Request, user: dict = Depends(get_curr
     if data is None:
         raise HTTPException(status_code=404, detail="session not found")
     return data
+
+
+@router.delete("/sessions/{session_id}")
+def delete_session(
+    session_id: str,
+    request: Request,
+    user: dict = Depends(get_current_user),
+):
+    """DELETE /api/sessions/{session_id} — delete a session owned by the current user."""
+    _require_uuid(session_id)
+    storage = _storage(request)
+    uid = _user_id(user)
+    if not storage.session_exists_for_user(session_id, uid):
+        raise HTTPException(status_code=404, detail="session not found")
+    lock_token = storage.try_begin_generation(session_id)
+    if lock_token is None:
+        raise HTTPException(status_code=409, detail="session is generating")
+    try:
+        deleted = storage.delete_session_for_user(session_id, uid)
+    finally:
+        storage.end_generation(session_id, lock_token)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="session not found")
+    return {"ok": True, "session_id": session_id}
+
+
+@router.patch("/sessions/{session_id}")
+def rename_session(
+    session_id: str,
+    body: SessionRenameIn,
+    request: Request,
+    user: dict = Depends(get_current_user),
+):
+    """PATCH /api/sessions/{session_id} — rename a session owned by the current user."""
+    _require_uuid(session_id)
+    text = body.title.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="title cannot be empty")
+    storage = _storage(request)
+    uid = _user_id(user)
+    try:
+        result = storage.rename_session_for_user(session_id, uid, text)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    return result
 
 
 @router.post("/sessions/{session_id}/messages")
