@@ -43,9 +43,13 @@
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M8 12h8"/><path d="M12 8v8"/></svg>
         </button>
       </div>
+      <div class="sidebar-search-wrap">
+        <input id="sidebar-search" class="sidebar-search" type="search" placeholder="搜索会话..." aria-label="Search sessions">
+      </div>
       <div class="sidebar-list" id="sidebar-list"></div>
     </div>
   </aside>
+  <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
 
   <!-- Left-edge floating icon rail (panel-left + message-circle-plus) -->
   <div class="icon-rail">
@@ -82,6 +86,7 @@
     <main class="chat">
       <div id="messages" class="chat-messages" aria-live="polite"></div>
       <div class="chat-composer">
+        <button id="run-whatever-badge" class="run-whatever-badge" type="button" hidden></button>
         <div id="composer-card" class="composer-card" hidden></div>
         <div class="chat-input">
           <textarea id="chat-textarea" class="chat-textarea" rows="1"

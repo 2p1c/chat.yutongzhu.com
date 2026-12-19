@@ -100,6 +100,23 @@
     return lucideSvg(['M18 6 6 18', 'm6 6 12 12']);
   }
 
+  function pencilIcon() {
+    return lucideSvg([
+      'M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z',
+      'm15 5 4 4'
+    ]);
+  }
+
+  function trashIcon() {
+    return lucideSvg([
+      'M3 6h18',
+      'M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6',
+      'M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2',
+      'M10 11v6',
+      'M14 11v6'
+    ]);
+  }
+
   function fallbackCopy(text) {
     var ta = document.createElement('textarea');
     ta.value = text;
@@ -124,13 +141,17 @@
 
   function flashCopied(btn) {
     if (btn._copyTimer) clearTimeout(btn._copyTimer);
+    if (!btn.getAttribute('data-copy-label')) {
+      btn.setAttribute('data-copy-label', btn.getAttribute('aria-label') || 'Copy');
+    }
+    var origLabel = btn.getAttribute('data-copy-label') || 'Copy';
     btn.textContent = '';
     btn.appendChild(checkIcon());
     btn.setAttribute('aria-label', 'Copied');
     btn._copyTimer = setTimeout(function () {
       btn.textContent = '';
       btn.appendChild(copyIcon());
-      btn.setAttribute('aria-label', 'Copy');
+      btn.setAttribute('aria-label', origLabel);
       btn._copyTimer = null;
     }, 1500);
   }
@@ -609,6 +630,24 @@
             links[li].setAttribute('rel', 'noopener noreferrer');
           }
         }
+        var pres = wrap.querySelectorAll('pre');
+        for (var pi = 0; pi < pres.length; pi++) {
+          var pre = pres[pi];
+          if (pre.parentNode && pre.parentNode.classList && pre.parentNode.classList.contains('chat-code-block')) {
+            continue;
+          }
+          var block = document.createElement('div');
+          block.className = 'chat-code-block';
+          pre.parentNode.insertBefore(block, pre);
+          block.appendChild(pre);
+          var codeCopyBtn = document.createElement('button');
+          codeCopyBtn.type = 'button';
+          codeCopyBtn.className = 'chat-code-copy';
+          codeCopyBtn.setAttribute('aria-label', 'Copy code');
+          codeCopyBtn.setAttribute('title', '复制代码');
+          codeCopyBtn.appendChild(copyIcon());
+          block.appendChild(codeCopyBtn);
+        }
       } catch (e) {
         wrap.textContent = closed;
       }
@@ -695,6 +734,74 @@
     return div;
   }
 
+  var EMPTY_PROMPTS = [
+    {
+      title: '了解这个站点的能力',
+      sub: '自我介绍 · 工具与斜杠命令',
+      mode: 'send',
+      text: '简单介绍一下你有哪些能力，以及 /rag、/compact、页面修改审批怎么玩？'
+    },
+    {
+      title: '/rag 知识库检索',
+      sub: '输入关键词检索本地索引',
+      mode: 'insert',
+      text: '/rag '
+    },
+    {
+      title: '试试实时改页面风格',
+      sub: '触发浏览器 DOM 审批（HITL）',
+      mode: 'send',
+      text: '把顶部标题改成暖琥珀色，展示一下你的页面修改审批卡片'
+    }
+  ];
+
+  function removeEmptyState(container) {
+    if (!container) return;
+    var el = container.querySelector('.chat-empty');
+    if (el) el.remove();
+  }
+
+  function renderEmptyState(container) {
+    if (!container) return;
+    if (container.querySelector('.chat-message')) return;
+    if (container.querySelector('.chat-empty')) return;
+    var wrap = document.createElement('div');
+    wrap.className = 'chat-empty';
+
+    var title = document.createElement('h2');
+    title.className = 'chat-empty-title';
+    title.textContent = '有什么可以帮你？';
+    wrap.appendChild(title);
+
+    var sub = document.createElement('p');
+    sub.className = 'chat-empty-sub';
+    sub.textContent = '支持自由对话、本地知识库检索与页面实时交互';
+    wrap.appendChild(sub);
+
+    var grid = document.createElement('div');
+    grid.className = 'chat-prompt-grid';
+    EMPTY_PROMPTS.forEach(function (item, idx) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chat-prompt-chip';
+      btn.setAttribute('data-prompt-idx', String(idx));
+
+      var t = document.createElement('span');
+      t.className = 'chat-prompt-title';
+      t.textContent = item.title;
+      btn.appendChild(t);
+
+      var s = document.createElement('span');
+      s.className = 'chat-prompt-sub';
+      s.textContent = item.sub;
+      btn.appendChild(s);
+
+      grid.appendChild(btn);
+    });
+    wrap.appendChild(grid);
+    container.appendChild(wrap);
+  }
+
   /* ── Chat — wired to the Storage Service API ──
      Frontend → HTTP API (/api/sessions/{id}/...) → StorageService → Redis / PostgreSQL / pgvector.
      No Agent / LLM in this phase; the backend returns a clearly-marked MOCK reply.
@@ -705,6 +812,7 @@
     var messages = document.getElementById('messages');
     var composer = document.getElementById('composer-card');
     var composerWrap = document.querySelector('.chat-composer');
+    var runWhateverBadge = document.getElementById('run-whatever-badge');
     if (!textarea || !sendBtn) return;
     setChatPlaceholder();
 
@@ -775,9 +883,12 @@
 
     // msg: { role: 'user'|'assistant', content: string, mock?: boolean }
     function addMessage(msg) {
-      if (!messages) return;
-      messages.appendChild(createMessageEl(msg));
+      if (!messages) return null;
+      removeEmptyState(messages);
+      var el = createMessageEl(msg);
+      messages.appendChild(el);
       messages.scrollTop = messages.scrollHeight;
+      return el;
     }
 
     function isNearBottom() {
@@ -787,7 +898,11 @@
     function render(list) {
       if (!messages) return;
       messages.textContent = '';
-      (list || []).forEach(addMessage);
+      if (!list || !list.length) {
+        renderEmptyState(messages);
+        return;
+      }
+      list.forEach(addMessage);
     }
 
     function restoreSession() {
@@ -795,6 +910,7 @@
       try { sid = localStorage.getItem(SESSION_KEY) || sessionId; }
       catch (e) { sid = sessionId; }
       sessionId = sid;
+      updateRunWhateverBadge();
       apiFetch('/api/sessions/' + sid)
         .then(function (r) {
           if (r.status === 401) return null;
@@ -812,9 +928,13 @@
             render(data.messages);
             applySessionUsage(data.usage);
           } else {
+            if (messages && !messages.querySelector('.chat-message') && !messages.querySelector('.chat-empty')) {
+              render([]);
+            }
             applySessionUsage(null);
           }
           restoreHitlForSession(sessionId);
+          updateRunWhateverBadge();
         })
         .catch(function (err) {
           console.error('[chat] failed to restore session:', err);
@@ -860,6 +980,21 @@
         if (on) localStorage.setItem(runWhateverKey(sid), '1');
         else localStorage.removeItem(runWhateverKey(sid));
       } catch (e) {}
+      if (sid === currentSid()) updateRunWhateverBadge();
+    }
+
+    function updateRunWhateverBadge() {
+      if (!runWhateverBadge) return;
+      var on = isRunWhatever(currentSid());
+      runWhateverBadge.hidden = !on;
+      runWhateverBadge.textContent = on ? '自动执行已开启 · 点击关闭' : '';
+    }
+
+    if (runWhateverBadge) {
+      runWhateverBadge.addEventListener('click', function () {
+        setRunWhatever(currentSid(), false);
+        updateRunWhateverBadge();
+      });
     }
 
     function hideComposerCard() {
@@ -1134,6 +1269,7 @@
       }
       sessionId = sid;
       restoreHitlForSession(sid);
+      updateRunWhateverBadge();
     });
 
     // Parse an SSE stream from a ReadableStream reader.
@@ -1200,6 +1336,7 @@
       typing.appendChild(document.createElement('span'));
       typing.appendChild(document.createElement('span'));
       bubble.appendChild(typing);
+      removeEmptyState(messages);
       messages.appendChild(bubble);
       messages.scrollTop = messages.scrollHeight;
       var assistantText = '';
@@ -1247,7 +1384,24 @@
         cancelRender();
         bubble.remove();
         console.error('[chat] send failed:', reason);
-        addMessage({ role: 'assistant', mock: true, content: '[Send failed — ' + reason + ']' });
+        var oldRetries = messages.querySelectorAll('.chat-retry-btn');
+        for (var ri = 0; ri < oldRetries.length; ri++) oldRetries[ri].remove();
+        var errEl = addMessage({ role: 'assistant', mock: true, content: '[Send failed — ' + reason + ']' });
+        if (errEl && path && body) {
+          var retryBtn = document.createElement('button');
+          retryBtn.type = 'button';
+          retryBtn.className = 'chat-retry-btn';
+          retryBtn.textContent = '重试';
+          retryBtn.addEventListener('click', function () {
+            if (sending) return;
+            if (errEl.parentNode) errEl.remove();
+            sending = true;
+            updateSend();
+            streamAgent(path, body);
+          });
+          errEl.appendChild(retryBtn);
+          messages.scrollTop = messages.scrollHeight;
+        }
         sending = false;
         updateSend();
       }
@@ -1480,6 +1634,8 @@
 
       sending = true;
       updateSend();
+      var oldRetries = messages ? messages.querySelectorAll('.chat-retry-btn') : [];
+      for (var ri = 0; ri < oldRetries.length; ri++) oldRetries[ri].remove();
       var msgId = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : '';
       addMessage({ role: 'user', content: text, id: msgId });
       // Clear the input immediately on send so the user can keep typing while
@@ -1533,8 +1689,33 @@
     });
     if (messages) {
       messages.addEventListener('click', function (e) {
+        var chip = e.target.closest && e.target.closest('.chat-prompt-chip');
+        if (chip && messages.contains(chip)) {
+          if (sending) return;
+          var idx = parseInt(chip.getAttribute('data-prompt-idx'), 10);
+          var item = EMPTY_PROMPTS[idx];
+          if (!item) return;
+          if (item.mode === 'insert') {
+            textarea.value = item.text;
+            hideComposerCard();
+            autogrow();
+            updateSend();
+            textarea.focus();
+            try { textarea.setSelectionRange(textarea.value.length, textarea.value.length); } catch (err) {}
+            return;
+          }
+          textarea.value = item.text;
+          autogrow();
+          updateSend();
+          send();
+          return;
+        }
         if (sending) return;
-        if (e.target.closest && e.target.closest('.chat-message-copy')) return;
+        if (e.target.closest && (
+          e.target.closest('.chat-message-copy') ||
+          e.target.closest('.chat-code-copy') ||
+          e.target.closest('.chat-retry-btn')
+        )) return;
         if (e.target.closest && (e.target.closest('.chat-edit') || e.target.closest('.chat-edit-btn'))) return;
         var bubble = e.target.closest && e.target.closest('.chat-message-user');
         if (!bubble || !messages.contains(bubble)) return;
@@ -1543,6 +1724,7 @@
       });
     }
     updateSend();
+    updateRunWhateverBadge();
   })();
 
   /* ── Dynamic year (this page is static HTML so the server-side ${...} approach doesn't apply) ── */
@@ -1561,12 +1743,15 @@
 
     var sidebar = document.getElementById('sidebar');
     var sidebarList = document.getElementById('sidebar-list');
+    var sidebarSearch = document.getElementById('sidebar-search');
+    var sidebarBackdrop = document.getElementById('sidebar-backdrop');
     var btnToggle = document.getElementById('btn-sidebar-toggle');
     var btnNew = document.getElementById('btn-new-session');
     var btnClose = document.getElementById('btn-sidebar-close');
     var btnNewInline = document.getElementById('btn-new-session-inline');
     var messagesEl = document.getElementById('messages');
     var SIDEBAR_OPEN_KEY = 'sidebar_open';
+    var cachedSessions = [];
     if (!sidebar || !btnToggle || !btnNew) return;
 
     // Restore the open/closed state from the previous page load so the user's
@@ -1594,12 +1779,6 @@
       return new Date(needsZ ? s + 'Z' : s).getTime();
     }
 
-    function escapeHtml(s) {
-      return String(s == null ? '' : s)
-        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-    }
-
     function truncate(s, n) {
       if (!s) return '新会话';
       return s.length > n ? s.slice(0, n) + '…' : s;
@@ -1607,6 +1786,7 @@
 
     function renderMessage(msg) {
       if (!messagesEl || !msg) return;
+      removeEmptyState(messagesEl);
       messagesEl.appendChild(createMessageEl(msg));
       messagesEl.scrollTop = messagesEl.scrollHeight;
     }
@@ -1614,7 +1794,19 @@
     function renderMessages(list) {
       if (!messagesEl) return;
       messagesEl.textContent = '';
-      (list || []).forEach(renderMessage);
+      if (!list || !list.length) {
+        renderEmptyState(messagesEl);
+        return;
+      }
+      list.forEach(renderMessage);
+    }
+
+    function dispatchSessionChanged(sessionId) {
+      try {
+        window.dispatchEvent(new CustomEvent('chat:session-changed', {
+          detail: { sessionId: sessionId }
+        }));
+      } catch (e) {}
     }
 
     function loadSessionIntoView(sessionId) {
@@ -1624,21 +1816,23 @@
         .then(function (data) {
           renderMessages((data && data.messages) || []);
           applySessionUsage(data && data.usage);
-          try {
-            window.dispatchEvent(new CustomEvent('chat:session-changed', {
-              detail: { sessionId: sessionId }
-            }));
-          } catch (e) {}
+          dispatchSessionChanged(sessionId);
         })
-        .catch(function () { renderMessages([]); applySessionUsage(null); });
+        .catch(function () {
+          renderMessages([]);
+          applySessionUsage(null);
+          dispatchSessionChanged(sessionId);
+        });
     }
 
     function highlightActive() {
       var cur = currentSessionId();
-      var items = sidebarList.querySelectorAll('.sidebar-item');
-      for (var i = 0; i < items.length; i++) {
-        if (items[i].getAttribute('data-session-id') === cur) items[i].classList.add('active');
-        else items[i].classList.remove('active');
+      var rows = sidebarList.querySelectorAll('.sidebar-item-row');
+      for (var i = 0; i < rows.length; i++) {
+        var isCur = rows[i].getAttribute('data-session-id') === cur;
+        rows[i].classList.toggle('active', isCur);
+        var itemBtn = rows[i].querySelector('.sidebar-item');
+        if (itemBtn) itemBtn.classList.toggle('active', isCur);
       }
     }
 
@@ -1647,52 +1841,292 @@
       var startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
       var sevenDaysAgo = startOfToday - 7 * 24 * 60 * 60 * 1000;
       var thirtyDaysAgo = startOfToday - 30 * 24 * 60 * 60 * 1000;
-      var groups = { today: [], sevenDays: [], thirtyDays: [] };
+      var groups = { today: [], sevenDays: [], thirtyDays: [], older: [] };
       (sessions || []).forEach(function (s) {
         var t = parseTime(s.created_at);
         if (t >= startOfToday) groups.today.push(s);
         else if (t >= sevenDaysAgo) groups.sevenDays.push(s);
         else if (t >= thirtyDaysAgo) groups.thirtyDays.push(s);
-        // > 30 days: not shown (per the three-bucket spec)
+        else groups.older.push(s);
       });
       return groups;
     }
 
-    function renderSidebar(sessions) {
+    function getSearchQuery() {
+      return sidebarSearch ? sidebarSearch.value.trim().toLowerCase() : '';
+    }
+
+    function renderFilteredSidebar() {
+      var q = getSearchQuery();
+      var list = cachedSessions;
+      if (q) {
+        list = cachedSessions.filter(function (s) {
+          var title = String((s && s.title) || '新会话').toLowerCase();
+          return title.indexOf(q) >= 0;
+        });
+      }
+      renderSidebar(list, !!q);
+    }
+
+    function renderSidebar(sessions, isSearch) {
       if (!sidebarList) return;
       var groups = bucketize(sessions);
-      var html = '';
       var sections = [
         { key: 'today', label: '今天' },
         { key: 'sevenDays', label: '7 天内' },
-        { key: 'thirtyDays', label: '30 天内' }
+        { key: 'thirtyDays', label: '30 天内' },
+        { key: 'older', label: '更早' }
       ];
+      sidebarList.textContent = '';
+      var hasAny = false;
       sections.forEach(function (sec) {
         var items = groups[sec.key];
         if (!items.length) return;
-        html += '<div class="sidebar-group">';
-        html += '<div class="sidebar-group-title">' + escapeHtml(sec.label) + '</div>';
+        hasAny = true;
+        var groupEl = document.createElement('div');
+        groupEl.className = 'sidebar-group';
+
+        var titleEl = document.createElement('div');
+        titleEl.className = 'sidebar-group-title';
+        titleEl.textContent = sec.label;
+        groupEl.appendChild(titleEl);
+
         items.forEach(function (s) {
-          var title = truncate(s.title, 30);
-          html += '<button class="sidebar-item" type="button" '
-            + 'data-session-id="' + escapeHtml(s.session_id) + '" '
-            + 'title="' + escapeHtml(s.title || '新会话') + '">'
-            + escapeHtml(title) + '</button>';
+          var row = document.createElement('div');
+          row.className = 'sidebar-item-row';
+          row.setAttribute('data-session-id', s.session_id);
+
+          var itemBtn = document.createElement('button');
+          itemBtn.className = 'sidebar-item';
+          itemBtn.type = 'button';
+          itemBtn.setAttribute('data-session-id', s.session_id);
+          itemBtn.setAttribute('title', s.title || '新会话');
+          itemBtn.textContent = truncate(s.title, 30);
+          row.appendChild(itemBtn);
+
+          var actions = document.createElement('div');
+          actions.className = 'sidebar-item-actions';
+
+          var renameBtn = document.createElement('button');
+          renameBtn.className = 'sidebar-action-btn sidebar-action-rename';
+          renameBtn.type = 'button';
+          renameBtn.setAttribute('aria-label', '重命名');
+          renameBtn.setAttribute('title', '重命名');
+          renameBtn.appendChild(pencilIcon());
+          actions.appendChild(renameBtn);
+
+          var deleteBtn = document.createElement('button');
+          deleteBtn.className = 'sidebar-action-btn sidebar-action-delete';
+          deleteBtn.type = 'button';
+          deleteBtn.setAttribute('aria-label', '删除');
+          deleteBtn.setAttribute('title', '删除');
+          deleteBtn.appendChild(trashIcon());
+          actions.appendChild(deleteBtn);
+
+          row.appendChild(actions);
+          groupEl.appendChild(row);
         });
-        html += '</div>';
+        sidebarList.appendChild(groupEl);
       });
-      if (!html) html = '<div class="sidebar-empty">暂无最近会话</div>';
-      sidebarList.innerHTML = html;
+      if (!hasAny) {
+        var emptyEl = document.createElement('div');
+        emptyEl.className = 'sidebar-empty';
+        emptyEl.textContent = isSearch ? '没有匹配的会话' : '暂无最近会话';
+        sidebarList.appendChild(emptyEl);
+      }
       highlightActive();
+    }
+
+    function resetDeleteConfirm(btn) {
+      if (!btn) return;
+      if (btn._confirmTimer) {
+        clearTimeout(btn._confirmTimer);
+        btn._confirmTimer = null;
+      }
+      btn.removeAttribute('data-confirm');
+      btn.classList.remove('is-confirming');
+      btn.disabled = false;
+      btn.setAttribute('aria-label', '删除');
+      btn.setAttribute('title', '删除');
+      btn.textContent = '';
+      btn.appendChild(trashIcon());
+      var row = btn.closest && btn.closest('.sidebar-item-row');
+      if (row) row.classList.remove('has-confirm');
+    }
+
+    function resetAllDeleteConfirms(exceptBtn) {
+      if (!sidebarList) return;
+      var btns = sidebarList.querySelectorAll('.sidebar-action-delete[data-confirm="1"]');
+      for (var i = 0; i < btns.length; i++) {
+        if (btns[i] !== exceptBtn) resetDeleteConfirm(btns[i]);
+      }
+    }
+
+    function startRename(row, sid) {
+      if (!row || !sid) return;
+      if (row.querySelector('.sidebar-rename-input')) return;
+      resetAllDeleteConfirms();
+      var existing = null;
+      for (var i = 0; i < cachedSessions.length; i++) {
+        if (cachedSessions[i].session_id === sid) {
+          existing = cachedSessions[i];
+          break;
+        }
+      }
+      var itemBtn = row.querySelector('.sidebar-item');
+      var origTitle = (existing && existing.title) ? String(existing.title) : (itemBtn ? itemBtn.getAttribute('title') || '' : '');
+      if (origTitle === '新会话' && !(existing && existing.title)) origTitle = '';
+
+      row.textContent = '';
+      var input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'sidebar-rename-input';
+      input.value = origTitle;
+      input.placeholder = '输入会话标题';
+      input.setAttribute('aria-label', '重命名会话');
+      row.appendChild(input);
+
+      var finished = false;
+      function cancel() {
+        if (finished) return;
+        finished = true;
+        renderFilteredSidebar();
+      }
+      function commit() {
+        if (finished) return;
+        var nextTitle = input.value.trim();
+        if (!nextTitle || nextTitle === origTitle) {
+          cancel();
+          return;
+        }
+        finished = true;
+        input.disabled = true;
+        apiFetch('/api/sessions/' + encodeURIComponent(sid), {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: nextTitle })
+        })
+          .then(function (r) {
+            return r.json().then(function (data) {
+              return { ok: r.ok, status: r.status, data: data };
+            }).catch(function () {
+              return { ok: r.ok, status: r.status, data: null };
+            });
+          })
+          .then(function (res) {
+            if (!res.ok) {
+              throw new Error(apiErrorDetail(res.data, 'HTTP ' + res.status));
+            }
+            var finalTitle = (res.data && res.data.title) || nextTitle;
+            for (var j = 0; j < cachedSessions.length; j++) {
+              if (cachedSessions[j].session_id === sid) {
+                cachedSessions[j].title = finalTitle;
+                break;
+              }
+            }
+            renderFilteredSidebar();
+          })
+          .catch(function (err) {
+            console.error('[sidebar] rename failed:', err);
+            window.alert('重命名失败：' + ((err && err.message) || '请稍后重试'));
+            renderFilteredSidebar();
+          });
+      }
+
+      input.addEventListener('keydown', function (e) {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          cancel();
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          commit();
+        }
+      });
+      input.addEventListener('blur', cancel);
+      input.focus();
+      input.select();
+    }
+
+    function handleDeleteClick(btn, row, sid) {
+      if (!btn || !sid || btn.disabled) return;
+      if (btn.getAttribute('data-confirm') !== '1') {
+        resetAllDeleteConfirms(btn);
+        btn.setAttribute('data-confirm', '1');
+        btn.classList.add('is-confirming');
+        if (row) row.classList.add('has-confirm');
+        btn.setAttribute('aria-label', '确认删除');
+        btn.setAttribute('title', '再次点击确认删除');
+        btn.textContent = '确认？';
+        btn._confirmTimer = setTimeout(function () {
+          resetDeleteConfirm(btn);
+        }, 3000);
+        return;
+      }
+
+      if (btn._confirmTimer) {
+        clearTimeout(btn._confirmTimer);
+        btn._confirmTimer = null;
+      }
+      btn.disabled = true;
+      apiFetch('/api/sessions/' + encodeURIComponent(sid), { method: 'DELETE' })
+        .then(function (r) {
+          return r.json().then(function (data) {
+            return { ok: r.ok, status: r.status, data: data };
+          }).catch(function () {
+            return { ok: r.ok, status: r.status, data: null };
+          });
+        })
+        .then(function (res) {
+          if (!res.ok) {
+            if (res.status === 409) {
+              throw new Error(apiErrorDetail(res.data, '该会话正在生成回复，请先停止后再删除'));
+            }
+            throw new Error(apiErrorDetail(res.data, 'HTTP ' + res.status));
+          }
+          cachedSessions = cachedSessions.filter(function (s) {
+            return s.session_id !== sid;
+          });
+          try {
+            localStorage.removeItem('hitl:' + sid);
+            localStorage.removeItem('run_whatever:' + sid);
+          } catch (e) {}
+          if (sid === currentSessionId()) {
+            if (cachedSessions.length > 0) {
+              switchTo(cachedSessions[0].session_id);
+            } else {
+              var fresh = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now());
+              setCurrentSessionId(fresh);
+              renderMessages([]);
+              applySessionUsage(null);
+              dispatchSessionChanged(fresh);
+            }
+          }
+          renderFilteredSidebar();
+        })
+        .catch(function (err) {
+          console.error('[sidebar] delete failed:', err);
+          window.alert('删除会话失败：' + ((err && err.message) || '请稍后重试'));
+          resetDeleteConfirm(btn);
+        });
     }
 
     function loadSidebar() {
       apiFetch('/api/me/sessions')
         .then(function (r) { return r.ok ? r.json() : []; })
-        .then(function (data) { renderSidebar(data || []); })
+        .then(function (data) {
+          cachedSessions = Array.isArray(data) ? data : [];
+          renderFilteredSidebar();
+        })
         .catch(function (err) {
           console.error('[sidebar] list failed:', err);
-          if (sidebarList) sidebarList.innerHTML = '<div class="sidebar-empty">无法加载会话列表</div>';
+          if (sidebarList) {
+            sidebarList.textContent = '';
+            var errEl = document.createElement('div');
+            errEl.className = 'sidebar-empty';
+            errEl.textContent = '无法加载会话列表';
+            sidebarList.appendChild(errEl);
+          }
         });
     }
 
@@ -1713,6 +2147,10 @@
       sidebar.classList.toggle('open', open);
       sidebar.setAttribute('aria-hidden', open ? 'false' : 'true');
       document.body.classList.toggle('sidebar-open', open);
+      if (sidebarBackdrop) {
+        sidebarBackdrop.classList.toggle('open', open);
+        sidebarBackdrop.setAttribute('aria-hidden', open ? 'false' : 'true');
+      }
       try { localStorage.setItem(SIDEBAR_OPEN_KEY, open ? '1' : '0'); } catch (e) {}
     }
 
@@ -1732,6 +2170,7 @@
           if (data && data.session_id) {
             switchTo(data.session_id);
             loadSidebar();
+            if (window.innerWidth <= 768) setSidebarOpen(false);
           }
         })
         .catch(function (err) {
@@ -1745,17 +2184,51 @@
     btnNew.addEventListener('click', createNewSession);
     if (btnClose) btnClose.addEventListener('click', function () { setSidebarOpen(false); });
     if (btnNewInline) btnNewInline.addEventListener('click', createNewSession);
+    if (sidebarBackdrop) {
+      sidebarBackdrop.addEventListener('click', function () { setSidebarOpen(false); });
+    }
+    if (sidebarSearch) {
+      sidebarSearch.addEventListener('input', renderFilteredSidebar);
+      sidebarSearch.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && sidebarSearch.value) {
+          e.preventDefault();
+          sidebarSearch.value = '';
+          renderFilteredSidebar();
+        }
+      });
+    }
     sidebarList.addEventListener('click', function (e) {
+      var renameBtn = e.target.closest && e.target.closest('.sidebar-action-rename');
+      if (renameBtn) {
+        e.stopPropagation();
+        var renameRow = renameBtn.closest('.sidebar-item-row');
+        var renameSid = renameRow && renameRow.getAttribute('data-session-id');
+        if (renameRow && renameSid) startRename(renameRow, renameSid);
+        return;
+      }
+      var deleteBtn = e.target.closest && e.target.closest('.sidebar-action-delete');
+      if (deleteBtn) {
+        e.stopPropagation();
+        var deleteRow = deleteBtn.closest('.sidebar-item-row');
+        var deleteSid = deleteRow && deleteRow.getAttribute('data-session-id');
+        if (deleteRow && deleteSid) handleDeleteClick(deleteBtn, deleteRow, deleteSid);
+        return;
+      }
+      if (e.target.closest && e.target.closest('.sidebar-rename-input')) return;
       var btn = e.target.closest && e.target.closest('.sidebar-item');
       if (!btn) return;
       var sid = btn.getAttribute('data-session-id');
-      if (sid) switchTo(sid);
+      if (sid) {
+        switchTo(sid);
+        if (window.innerWidth <= 768) setSidebarOpen(false);
+      }
     });
     // Refresh message_count after a chat send. The chat IIFE above dispatches
     // this event on successful send; refresh only — don't touch current view.
     window.addEventListener(SENT_EVENT, function () { if (sidebar.classList.contains('open')) loadSidebar(); });
     window.addEventListener(AUTH_EVENT, function () {
       if (sidebar.classList.contains('open')) loadSidebar();
+      else cachedSessions = [];
     });
   })();
 
@@ -1764,6 +2237,16 @@
     var messagesEl = document.getElementById('messages');
     if (!messagesEl) return;
     messagesEl.addEventListener('click', function (e) {
+      var codeBtn = e.target.closest && e.target.closest('.chat-code-copy');
+      if (codeBtn) {
+        e.preventDefault();
+        var block = codeBtn.closest('.chat-code-block') || codeBtn.closest('pre');
+        var pre = block && (block.tagName === 'PRE' ? block : block.querySelector('pre'));
+        var code = pre && pre.querySelector('code');
+        var codeText = code ? code.textContent : (pre ? pre.textContent : '');
+        copyText(codeText || '').then(function () { flashCopied(codeBtn); });
+        return;
+      }
       var btn = e.target.closest && e.target.closest('.chat-message-copy');
       if (!btn) return;
       e.preventDefault();
